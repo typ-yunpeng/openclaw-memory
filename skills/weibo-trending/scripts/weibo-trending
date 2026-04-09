@@ -1,0 +1,69 @@
+#!/bin/bash
+
+# weibo-trending - 获取微博热搜榜
+# Author: Ember (艾博)
+# License: MIT
+
+set -euo pipefail
+
+CACHE_FILE="/tmp/weibo-trending-cache.json"
+CACHE_EXPIRE=300 # 5分钟
+
+# 检查缓存是否有效
+if [[ -f "$CACHE_FILE" ]] && [[ $(( $(date +%s) - $(stat -c %Y "$CACHE_FILE") )) -lt $CACHE_EXPIRE ]]; then
+    echo "📡 使用缓存..." >&2
+    cat "$CACHE_FILE"
+    exit 0
+fi
+
+# 获取微博热搜 RSS（来自 rsshub.app）
+URL="https://rsshub.app/weibo/hot"
+
+# 尝试获取数据
+response=$(curl -s -A "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X)" "$URL" --connect-timeout 10)
+
+if [[ $? -ne 0 ]]; then
+    echo "❌ 无法连接微博热搜源，请稍后再试。" >&2
+    exit 1
+fi
+
+# 解析 RSS 为 JSON
+# 提取 item 标题、描述（热度）、link
+
+echo "$response" | \
+xmlstarlet sel -t -m "/rss/channel/item" -v "title" -o "|" -v "description" -o "|" -v "link" -n | \
+awk -F'|' '
+{
+    title = $1
+    desc = $2
+    link = $3
+    
+    # 提取热度值："#标题# (123456)"
+    if (desc ~ /\([0-9]+\)/) {
+        gsub(/.*\(|\).*/, "", desc)
+        hot = desc
+    } else {
+        hot = "未知"
+    }
+    
+    # 提取标题：去掉 # 和括号
+    gsub(/^#|[# ]+$/, "", title)
+    
+    # 生成可点击链接：https://s.weibo.com/weibo?q=%23标题%23
+    encoded_title = title
+    gsub(/ /, "%20", encoded_title)
+    gsub(/#/, "%23", encoded_title)
+    weibo_url = "https://s.weibo.com/weibo?q=%23" encoded_title "%23"
+    
+    # 输出：排名 | 标题 | 热度 | 链接
+    print NR "\t" title "\t" hot "\t" weibo_url
+}' > "$CACHE_FILE"
+
+# 输出结果
+printf "\n🔥 微博今日热搜（更新于 %s）\n\n" "$(date '+%H:%M')"
+cat "$CACHE_FILE" | while IFS=$'\t' read -r rank title hot link; do
+    printf "%-3s. 🏆 %s — 热度 %s\n   🔗 %s\n\n" "$rank" "$title" "$hot" "$link"
+done
+
+# 保存缓存
+chmod 644 "$CACHE_FILE"
